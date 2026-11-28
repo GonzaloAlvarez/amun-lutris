@@ -1,0 +1,53 @@
+---
+- name: Assemble the package list
+  ansible.builtin.set_fact:
+    lutris_all_packages: >-
+      {{ lutris_packages
+         + (['gamescope'] if lutris_gamescope | bool else [])
+         + (lutris_system_wine_packages if lutris_system_wine | bool else []) }}
+
+# Debian keeps lutris in contrib, Ubuntu in multiverse; say so instead of
+# letting apt's "Unable to locate package" speak.
+- name: Read apt's view of lutris
+  ansible.builtin.command: apt-cache policy lutris
+  register: lutris_policy
+  changed_when: false
+  failed_when: false
+
+- name: Refuse unless lutris has an apt candidate
+  ansible.builtin.assert:
+    that:
+      - lutris_policy.rc == 0
+      - "'Candidate: ' in lutris_policy.stdout"
+      - "'Candidate: (none)' not in lutris_policy.stdout"
+    fail_msg: >-
+      apt has no candidate for lutris on {{ ansible_facts['distribution'] }}
+      {{ ansible_facts['distribution_release'] }}: enable the
+      {{ 'contrib' if ansible_facts['distribution'] == 'Debian' else 'universe and multiverse' }}
+      component(s) and re-run
+
+# Dry run first: Recommends are off, but a Depends chain that reached snapd or
+# the archive's firefox snap shim would undo core's Ubuntu work. Refuse before
+# touching anything.
+- name: Dry-run the install
+  ansible.builtin.command: apt-get -s install --no-install-recommends {{ lutris_all_packages | join(' ') }}
+  become: true
+  register: lutris_apt_dry_run
+  changed_when: false
+  failed_when: >-
+    lutris_apt_dry_run.rc != 0
+    or lutris_apt_dry_run.stdout is search('^Inst (' ~ (lutris_forbidden_packages | join('|')) ~ ') ', multiline=True)
+    or lutris_apt_dry_run.stdout is search('^Inst firefox ', multiline=True)
+
+- name: Install Lutris and friends (recommends off)
+  ansible.builtin.apt:
+    name: "{{ lutris_all_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    install_recommends: false
+  become: true
+  register: lutris_apt
+  retries: 5
+  delay: 5
+  until: lutris_apt is success

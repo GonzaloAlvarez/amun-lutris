@@ -1,0 +1,22 @@
+---
+- name: Prepare
+  hosts: all
+  tasks:
+    # Fixture: lutris is in Debian's contrib and the image ships main only.
+    # A real Debian desktop enables contrib itself (the role refuses with
+    # that message otherwise).
+    - name: Enable contrib in the image's deb822 sources
+      ansible.builtin.replace:
+        path: /etc/apt/sources.list.d/debian.sources
+        regexp: '^Components: main$'
+        replace: 'Components: main contrib'
+      become: true
+
+    - name: Refresh the apt cache (fresh image)
+      ansible.builtin.apt:
+        update_cache: true
+      become: true
+      register: prep_apt
+      retries: 5
+      delay: 5
+      until: prep_apt is success

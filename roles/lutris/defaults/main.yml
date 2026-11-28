@@ -1,0 +1,71 @@
+---
+# amun-lutris — the Lutris gaming stack for an x86_64 Debian/Ubuntu desktop.
+# Stack only: Lutris (distro package), the 32-bit Vulkan/GL user-space the GPU
+# driver needs under Wine games, gamemode, mangohud, and Lutris's global
+# defaults (games dir, gamemode, the GPU every Vulkan game renders on).
+# Games are the operator's business: Lutris fetches umu + GE-Proton on first
+# use, never inside this role.
+
+# Target user. Never hardcode gonzalo: kora tart VMs log in as `admin`,
+# QEMU cloud VMs as `kora`, molecule as root.
+lutris_user: "{{ ansible_facts['user_id'] }}"
+
+# Wine games are 32/64-bit x86; on anything else the role refuses before it
+# changes a thing (rpid11's L3 run is that refusal). molecule turns this off
+# to converge the arch-neutral parts on an arm64 container.
+lutris_require_x86_64: true
+
+# Lutris's default install location for games (system.yml game_path).
+lutris_games_dir: "{{ lutris_user_home }}/Games"
+
+# ── Packages (recommends OFF; the ones we want are listed) ──────────────────
+# No system Wine: Lutris 0.5.20+ runs GE-Proton through umu inside the Steam
+# Linux Runtime, which brings its own 32-bit libraries. winetricks Depends on
+# wine, so it lives behind lutris_system_wine with the rest.
+lutris_packages:
+  - lutris
+  - gamemode
+  - mangohud
+  - vulkan-tools
+  - mesa-utils
+  - mesa-vulkan-drivers
+  - python3-evdev
+  - python3-pefile
+  - python3-protobuf
+lutris_gamescope: true                 # per-game toggle in Lutris, off by default
+lutris_system_wine: false              # opt-in fallback runner + winetricks
+lutris_system_wine_packages:
+  - wine
+  - wine32:i386
+  - wine64
+  - winetricks
+
+# ── 32-bit user-space (x86_64 only) ─────────────────────────────────────────
+# What the host must still provide under the container: the Vulkan loader and
+# the GPU driver's ICD for i386, GL for the odd non-Vulkan title, gamemode's
+# client library.
+lutris_i386_packages:
+  - libvulkan1:i386
+  - libgl1:i386
+  - libgl1-mesa-dri:i386
+  - mesa-vulkan-drivers:i386
+  - libgamemode0:i386
+# Lutris's startup check wants a 32-bit libgnutls; the package name moved
+# (libgnutls30 → libgnutls30t64 on Ubuntu 24.04+/Debian 13). auto picks
+# whichever apt knows; a string forces one; false skips it.
+lutris_i386_gnutls: auto
+# For every installed libnvidia-gl-NNN:amd64, install the :i386 twin at the
+# identical version (Multi-Arch: same). Mesa GPUs need nothing extra.
+lutris_nvidia_i386: true
+
+# ── Lutris global defaults (~/.config/lutris/system.yml, managed keys only) ─
+# Which GPU DXVK/VKD3D must render on. auto: with nvidia-smi present, the GPU
+# that drives the display (display_active=Enabled) — independent of how many
+# GPUs are plugged in today, so an absent eGPU changes nothing. A string pins
+# that substring; false leaves env alone.
+lutris_gpu_filter: auto
+lutris_enable_gamemode_default: true
+
+# Packages the install may never pull in (dry-run guard + post-assert).
+lutris_forbidden_packages:
+  - snapd

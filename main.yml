@@ -1,0 +1,4 @@
+---
+- hosts: all
+  roles:
+    - { role: lutris, become: false }

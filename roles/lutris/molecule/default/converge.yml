@@ -1,0 +1,10 @@
+---
+- name: Converge
+  hosts: all
+  roles:
+    - role: lutris
+      vars:
+        # Docker Desktop on Apple Silicon runs this container arm64. The
+        # role's x86_64 refusal is exercised by L3 (rpid11.lan); the i386 and
+        # NVIDIA branches by L2 (--cloud, amd64) and L4 (the target host).
+        lutris_require_x86_64: false

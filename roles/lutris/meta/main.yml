@@ -1,0 +1,18 @@
+---
+galaxy_info:
+  role_name: lutris
+  namespace: gonzaloalvarez
+  author: Gonzalo Alvarez
+  description: Lutris gaming stack for an x86_64 Debian/Ubuntu desktop - i386 multiarch, the GPU driver's 32-bit Vulkan user-space (NVIDIA twins in version lockstep), Lutris from the distro, gamemode, mangohud, and Lutris's global defaults (games dir, gamemode, the display GPU as the Vulkan device filter)
+  license: GPL-3.0
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - noble
+        - resolute
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+dependencies: []

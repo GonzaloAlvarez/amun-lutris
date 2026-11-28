@@ -1,0 +1,53 @@
+---
+# i386 multiarch: the Vulkan loader + GPU ICD that the 32-bit half of a Wine
+# game resolves on the host, even when the game itself runs inside umu's
+# Steam Linux Runtime container.
+- name: Read the foreign architectures dpkg knows
+  ansible.builtin.command: dpkg --print-foreign-architectures
+  register: lutris_foreign_archs
+  changed_when: false
+
+- name: Enable i386 multiarch
+  ansible.builtin.command: dpkg --add-architecture i386
+  become: true
+  when: "'i386' not in lutris_foreign_archs.stdout_lines"
+  register: lutris_add_i386
+
+- name: Refresh apt lists for the new architecture
+  ansible.builtin.apt:
+    update_cache: true
+  become: true
+  when: lutris_add_i386 is changed
+  register: lutris_apt_i386_update
+  retries: 5
+  delay: 5
+  until: lutris_apt_i386_update is success
+
+# libgnutls30 became libgnutls30t64 with the 64-bit time_t transition; ask apt
+# which one this release ships.
+- name: Probe for libgnutls30t64
+  ansible.builtin.command: apt-cache show libgnutls30t64
+  register: lutris_gnutls_probe
+  changed_when: false
+  failed_when: false
+  when: (lutris_i386_gnutls | string | lower) == 'auto'
+
+- name: Pick the 32-bit gnutls package
+  ansible.builtin.set_fact:
+    lutris_i386_gnutls_pkg: >-
+      {{ ('libgnutls30t64:i386' if lutris_gnutls_probe.rc == 0 else 'libgnutls30:i386')
+         if (lutris_i386_gnutls | string | lower) == 'auto'
+         else ((lutris_i386_gnutls | string) if lutris_i386_gnutls else '') }}
+
+- name: Install the 32-bit Vulkan/GL user-space (recommends off)
+  ansible.builtin.apt:
+    name: "{{ lutris_i386_packages + ([lutris_i386_gnutls_pkg] if lutris_i386_gnutls_pkg | length > 0 else []) }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    install_recommends: false
+  become: true
+  register: lutris_apt_i386
+  retries: 5
+  delay: 5
+  until: lutris_apt_i386 is success

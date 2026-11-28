@@ -1,0 +1,90 @@
+---
+# NVIDIA ships its Vulkan/GL user-space per architecture; the 32-bit half of a
+# Wine game resolves libGLX_nvidia.so.0 through the i386 multiarch path, so
+# every libnvidia-gl-NNN:amd64 on the host needs its :i386 twin - at the
+# identical version (Multi-Arch: same; apt then moves both or neither).
+- name: Read the installed NVIDIA GL user-space packages
+  ansible.builtin.command: dpkg-query -W -f='${binary:Package} ${Version} ${db:Status-Status}\n' 'libnvidia-gl-*'
+  register: lutris_nvidia_gl_probe
+  changed_when: false
+  failed_when: false
+
+- name: Map NVIDIA driver series to the installed amd64 version
+  ansible.builtin.set_fact:
+    lutris_nvidia_gl: "{{ dict(_series | zip(_versions)) }}"
+  vars:
+    _lines: "{{ lutris_nvidia_gl_probe.stdout_lines | select('match', '^libnvidia-gl-[0-9]+:amd64 \\S+ installed$') | list }}"
+    _series: "{{ _lines | map('regex_replace', '^libnvidia-gl-([0-9]+):amd64 .*$', '\\1') | list }}"
+    _versions: "{{ _lines | map('regex_replace', '^\\S+ (\\S+) .*$', '\\1') | list }}"
+
+- name: Converge the 32-bit NVIDIA user-space
+  when:
+    - lutris_nvidia_i386 | bool
+    - lutris_nvidia_gl | length > 0
+  block:
+    - name: Read apt's candidates for the i386 twins
+      ansible.builtin.command: apt-cache policy libnvidia-gl-{{ item.key }}:i386
+      loop: "{{ lutris_nvidia_gl | dict2items }}"
+      loop_control:
+        label: "libnvidia-gl-{{ item.key }}:i386"
+      register: lutris_nvidia_i386_policy
+      changed_when: false
+
+    - name: Refuse unless the archive has the i386 twin at the installed amd64 version
+      ansible.builtin.assert:
+        that: item.stdout is search(' ' ~ (item.item.value | regex_escape) ~ ' ')
+        fail_msg: >-
+          libnvidia-gl-{{ item.item.key }}:i386 {{ item.item.value }} is not in the archive
+          (mirror mid-sync, or the amd64 came from -proposed/a PPA) - not installing a
+          mismatched pair; retry later
+      loop: "{{ lutris_nvidia_i386_policy.results }}"
+      loop_control:
+        label: "libnvidia-gl-{{ item.item.key }}:i386"
+
+    - name: Install the i386 twins at the amd64 version
+      ansible.builtin.apt:
+        name: "libnvidia-gl-{{ item.key }}:i386={{ item.value }}"
+        state: present
+        install_recommends: false
+      become: true
+      loop: "{{ lutris_nvidia_gl | dict2items }}"
+      loop_control:
+        label: "libnvidia-gl-{{ item.key }}:i386={{ item.value }}"
+      register: lutris_nvidia_i386_apt
+      retries: 5
+      delay: 5
+      until: lutris_nvidia_i386_apt is success
+
+- name: No NVIDIA user-space on this host
+  ansible.builtin.debug:
+    msg: "no libnvidia-gl-* installed - Mesa ICDs only, nothing to pair"
+  when: lutris_nvidia_gl | length == 0
+
+# Which GPU every Vulkan game renders on. With two NVIDIA cards DXVK/VKD3D take
+# adapter 0 unless told otherwise; the card that drives the display is the one
+# that is always present and needs no cross-GPU copy of every frame.
+- name: Detect nvidia-smi
+  ansible.builtin.command: which nvidia-smi
+  register: lutris_nvidia_smi
+  changed_when: false
+  failed_when: false
+
+- name: Read GPU names and which one drives the display
+  ansible.builtin.command: nvidia-smi --query-gpu=name,display_active --format=csv,noheader
+  register: lutris_nvidia_gpus
+  changed_when: false
+  failed_when: false
+  when:
+    - (lutris_gpu_filter | string | lower) == 'auto'
+    - lutris_nvidia_smi.rc == 0
+
+- name: Pick the display GPU as the Vulkan device filter
+  ansible.builtin.set_fact:
+    lutris_gpu_filter_name: "{{ (_active | first).split(',')[0] | trim }}"
+  vars:
+    _active: "{{ lutris_nvidia_gpus.stdout_lines | default([]) | select('search', ', Enabled$') | list }}"
+  when:
+    - (lutris_gpu_filter | string | lower) == 'auto'
+    - lutris_nvidia_smi.rc == 0
+    - lutris_nvidia_gpus.rc | default(1) == 0
+    - _active | length > 0

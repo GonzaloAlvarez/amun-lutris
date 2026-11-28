@@ -1,0 +1,61 @@
+---
+- name: amun-lutris supports Debian-family hosts only
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] == 'Debian'
+    fail_msg: "amun-lutris targets Ubuntu/Debian desktops"
+
+# Wine games are x86; refuse early and loudly elsewhere so an accidental
+# `amun lutris` on a Pi changes nothing (that refusal is the L3 check).
+- name: amun-lutris needs an x86_64 host
+  ansible.builtin.assert:
+    that: ansible_facts['architecture'] == 'x86_64'
+    fail_msg: >-
+      amun-lutris needs an x86_64 host (32-bit Wine/Vulkan stack); nothing was
+      changed on {{ ansible_facts['hostname'] }} ({{ ansible_facts['architecture'] }})
+  when: lutris_require_x86_64 | bool
+
+- name: Look up the Lutris user
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ lutris_user }}"
+    fail_key: true
+
+- name: Capture the Lutris user's home and primary group
+  ansible.builtin.set_fact:
+    lutris_user_home: "{{ ansible_facts['getent_passwd'][lutris_user][4] }}"
+    lutris_user_group: "{{ ansible_facts['getent_passwd'][lutris_user][2] }}"
+
+- name: 32-bit multiarch + libraries (x86_64 only)
+  ansible.builtin.import_tasks: multiarch.yml
+  when: ansible_facts['architecture'] == 'x86_64'
+
+- name: NVIDIA 32-bit user-space + display GPU (x86_64 only)
+  ansible.builtin.import_tasks: nvidia.yml
+  when: ansible_facts['architecture'] == 'x86_64'
+
+- name: Lutris and friends
+  ansible.builtin.import_tasks: packages.yml
+
+- name: Lutris global defaults
+  ansible.builtin.import_tasks: config.yml
+
+# Negative guarantees: the install must not have dragged snapd back (core
+# removes it on Ubuntu) nor the archive's firefox snap shim.
+- name: Read the state of packages that must stay out
+  ansible.builtin.command: dpkg-query -W -f='${Package} ${db:Status-Status}\n' {{ lutris_forbidden_packages | join(' ') }}
+  register: lutris_forbidden_probe
+  changed_when: false
+  failed_when: false
+
+- name: Read apt's view of firefox
+  ansible.builtin.command: apt-cache policy firefox
+  register: lutris_firefox_policy
+  changed_when: false
+  failed_when: false
+
+- name: Assert nothing forbidden came along
+  ansible.builtin.assert:
+    that:
+      - lutris_forbidden_probe.stdout_lines | select('search', ' installed$') | list | length == 0
+      - "'Installed: 1:1snap' not in lutris_firefox_policy.stdout"
+    fail_msg: "a forbidden package (snapd / the firefox snap shim) is installed after the run"

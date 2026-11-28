@@ -1,0 +1,43 @@
+#!/bin/bash
+set -e
+# amun-lutris/test — stage amun core + this plugin, run the amun harness (L2),
+# then run tests/vm-e2e.sh inside the VM (amun/test --post).
+#   ./test ubuntu --cloud --yes [amun/test flags...]   converge on amd64 (kvm devbox, billable)
+#   DEBUG=1 ./test ubuntu --cloud --yes                 shell in the VM before teardown
+#   AMUN_CORE=~/dev/amun ./test ...                     local amun core instead of GitHub main
+#   KORA_BIN=~/dev/kora/kora ./test ...                 the dev kora (the installed ~/bin/kora may lag)
+# The role is x86_64-only (32-bit Wine/Vulkan stack) and the local kora VMs on
+# Apple Silicon are arm64, where `amun lutris` refuses by design - and the
+# harness counts a refusing plugin as a failed platform. So this wrapper
+# insists on --cloud unless the host itself is x86_64; the arm64 refusal is
+# proven by L3 (ssh rpid11.lan amun lutris), not here.
+# Artifact: the e2e leaves /tmp/lutris-l2.png in the guest. With DEBUG=1, from
+# another terminal: KORA_HOME=<printed by the harness> kora copy vm:/tmp/lutris-l2.png ./lutris-l2.png
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PLUGIN="$(basename "$SCRIPT_DIR")"
+
+if [ $# -eq 0 ]; then
+    sed -n '3,16p' "$0"
+    exit 2
+fi
+case " $* " in
+    *" --cloud "*) ;;
+    *)
+        if [ "$(uname -m)" != "x86_64" ]; then
+            echo "amun-lutris/test: local kora VMs on $(uname -m) cannot converge an x86_64-only role; add --cloud --yes (amd64 kvm devbox)" >&2
+            exit 2
+        fi ;;
+esac
+
+STAGING=$(mktemp -d)
+trap 'rm -rf "$STAGING"' EXIT SIGINT SIGTERM
+
+if [ -n "${AMUN_CORE:-}" ]; then
+    cp -r "$AMUN_CORE" "$STAGING/amun"
+else
+    git clone --depth 1 https://github.com/GonzaloAlvarez/amun.git "$STAGING/amun"
+fi
+cp -r "$SCRIPT_DIR" "$STAGING/$PLUGIN"
+
+# --post before -p: amun/test's -p greedily consumes trailing non-dash args.
+exec "$STAGING/amun/test" "$@" --post "$STAGING/$PLUGIN/tests/vm-e2e.sh" -p "${PLUGIN#amun-}"

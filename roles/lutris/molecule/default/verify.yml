@@ -1,0 +1,78 @@
+---
+- name: Verify
+  hosts: all
+  tasks:
+    - name: Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Assert the stack is installed
+      ansible.builtin.assert:
+        that:
+          - "'lutris' in ansible_facts.packages"
+          - "'gamemode' in ansible_facts.packages"
+          - "'mangohud' in ansible_facts.packages"
+          - "'gamescope' in ansible_facts.packages"
+          - "'vulkan-tools' in ansible_facts.packages"
+          - "'mesa-vulkan-drivers' in ansible_facts.packages"
+        fail_msg: "a stack package is missing"
+
+    - name: Assert nothing we keep out came along
+      ansible.builtin.assert:
+        that:
+          - "'snapd' not in ansible_facts.packages"
+          - "'wine' not in ansible_facts.packages"
+          - "'wine32' not in ansible_facts.packages"
+          - "'wine64' not in ansible_facts.packages"
+          - "'winetricks' not in ansible_facts.packages"
+          - ansible_facts.packages | select('match', '^libnvidia-gl-') | list | length == 0
+        fail_msg: "snapd / system wine / NVIDIA packages must not be present on this platform"
+
+    - name: i386 enabled (x86_64 only)
+      ansible.builtin.command: dpkg --print-foreign-architectures
+      register: verify_foreign
+      changed_when: false
+      failed_when: "'i386' not in verify_foreign.stdout_lines"
+      when: ansible_facts['architecture'] == 'x86_64'
+
+    - name: 32-bit user-space present (x86_64 only)
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.packages['libvulkan1'] | selectattr('arch', 'equalto', 'i386') | list | length == 1
+          - ansible_facts.packages['mesa-vulkan-drivers'] | selectattr('arch', 'equalto', 'i386') | list | length == 1
+          - ansible_facts.packages['libgl1'] | selectattr('arch', 'equalto', 'i386') | list | length == 1
+        fail_msg: "32-bit Vulkan/GL user-space missing"
+      when: ansible_facts['architecture'] == 'x86_64'
+
+    # `lutris --version` is not a headless check: 0.5.12 touches the icon
+    # theme at import time (needs a display) and under a bare Xvfb it never
+    # exits. The package import proves the Python side resolves; the GUI is
+    # proven in L2 (tests/vm-e2e.sh, Xvfb + session bus + screenshot).
+    - name: lutris python package imports headless
+      ansible.builtin.command: /usr/bin/python3 -c 'import lutris; print(lutris.__version__)'
+      register: verify_lutris_import
+      changed_when: false
+      failed_when: verify_lutris_import.stdout is not match('0\.')
+
+    - name: Games directory
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/Games"
+      register: verify_games
+      failed_when: not verify_games.stat.exists or not verify_games.stat.isdir
+
+    - name: Read the Lutris global config
+      ansible.builtin.slurp:
+        src: "{{ ansible_facts['user_dir'] }}/.config/lutris/system.yml"
+      register: verify_system_yml
+
+    - name: Assert the managed keys
+      ansible.builtin.assert:
+        that:
+          - _cfg.system.game_path == ansible_facts['user_dir'] ~ '/Games'
+          - _cfg.system.gamemode | bool
+          - "'env' not in _cfg.system or 'DXVK_FILTER_DEVICE_NAME' not in _cfg.system.env"
+          - "'Managed by amun (lutris role)' in _raw"
+        fail_msg: "system.yml does not carry the managed defaults"
+      vars:
+        _raw: "{{ verify_system_yml.content | b64decode }}"
+        _cfg: "{{ _raw | from_yaml }}"

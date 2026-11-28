@@ -1,0 +1,34 @@
+---
+# L1 runs Debian 12 in a systemd container. On Apple Silicon Docker Desktop
+# that container is arm64, so the role's x86_64-only branches (i386 multiarch,
+# NVIDIA 32-bit user-space, GPU filter) skip here and converge.yml turns the
+# x86_64 refusal off. L2 (--cloud, amd64) and L4 (the target) cover those
+# branches; L3 (rpid11) covers the refusal.
+driver:
+  name: docker
+platforms:
+  - name: lutris-debian
+    image: geerlingguy/docker-debian12-ansible:latest
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    cgroupns_mode: host
+    command: /usr/lib/systemd/systemd
+    pre_build_image: true
+provisioner:
+  name: ansible
+  config_options:
+    defaults:
+      roles_path: ${MOLECULE_PROJECT_DIRECTORY}/..
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

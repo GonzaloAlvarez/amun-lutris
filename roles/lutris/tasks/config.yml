@@ -1,0 +1,79 @@
+---
+# A pinned filter string wins over auto-detection; false/auto-without-a-GPU
+# leaves whatever env the user has.
+- name: Use the configured Vulkan device filter
+  ansible.builtin.set_fact:
+    lutris_gpu_filter_name: "{{ lutris_gpu_filter }}"
+  when:
+    - lutris_gpu_filter is string
+    - (lutris_gpu_filter | lower) not in ['auto', 'false', '']
+
+- name: Games directory
+  ansible.builtin.file:
+    path: "{{ lutris_games_dir }}"
+    state: directory
+    owner: "{{ lutris_user }}"
+    group: "{{ lutris_user_group }}"
+    mode: "0755"
+  become: true
+
+# No mode on ~/.config itself: leave an existing one alone.
+- name: User config directory
+  ansible.builtin.file:
+    path: "{{ lutris_user_home }}/.config"
+    state: directory
+    owner: "{{ lutris_user }}"
+    group: "{{ lutris_user_group }}"
+  become: true
+
+- name: Lutris config directory
+  ansible.builtin.file:
+    path: "{{ lutris_user_home }}/.config/lutris"
+    state: directory
+    owner: "{{ lutris_user }}"
+    group: "{{ lutris_user_group }}"
+    mode: "0755"
+  become: true
+
+# Lutris rewrites system.yml with yaml.safe_dump on every Preferences save, so
+# a marker-based edit cannot survive: merge our keys over whatever is there and
+# write the result back. to_nice_yaml is deterministic, so a re-run is a no-op.
+- name: Stat the existing Lutris global config
+  ansible.builtin.stat:
+    path: "{{ lutris_user_home }}/.config/lutris/system.yml"
+  register: lutris_system_yml_stat
+
+- name: Read the existing Lutris global config
+  ansible.builtin.slurp:
+    src: "{{ lutris_user_home }}/.config/lutris/system.yml"
+  register: lutris_system_yml_raw
+  become: true
+  when: lutris_system_yml_stat.stat.exists
+
+- name: Work out the managed Lutris defaults
+  ansible.builtin.set_fact:
+    lutris_system_existing: "{{ _existing or {} }}"
+    lutris_system_managed:
+      system: "{{ _base | combine(_env) }}"
+  vars:
+    _existing: "{{ (lutris_system_yml_raw.content | b64decode | from_yaml) if lutris_system_yml_stat.stat.exists else {} }}"
+    _base:
+      game_path: "{{ lutris_games_dir }}"
+      gamemode: "{{ lutris_enable_gamemode_default | bool }}"
+    _env: >-
+      {{ {'env': {'DXVK_FILTER_DEVICE_NAME': lutris_gpu_filter_name,
+                  'VKD3D_FILTER_DEVICE_NAME': lutris_gpu_filter_name}}
+         if lutris_gpu_filter_name is defined else {} }}
+
+- name: Write the Lutris global config (managed keys merged over yours)
+  ansible.builtin.copy:
+    dest: "{{ lutris_user_home }}/.config/lutris/system.yml"
+    content: |
+      # Managed by amun (lutris role): game_path, gamemode and env.DXVK/VKD3D_FILTER_DEVICE_NAME
+      # are re-applied on every run; everything else here is yours. (Lutris rewrites this file
+      # on save and drops this header - harmless.)
+      {{ lutris_system_existing | combine(lutris_system_managed, recursive=True) | to_nice_yaml(indent=2) }}
+    owner: "{{ lutris_user }}"
+    group: "{{ lutris_user_group }}"
+    mode: "0644"
+  become: true

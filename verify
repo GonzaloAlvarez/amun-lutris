@@ -1,0 +1,141 @@
+#!/bin/bash
+# amun-lutris verify — Layer 4 host spot check (pure shell, no ansible on the
+# target). Exits 0 iff every check passes; NVIDIA and two-GPU checks print
+# SKIP (never FAIL) when the host has no nvidia-smi or a single GPU. On a
+# non-x86_64 host the only checks are that the role refused (nothing installed).
+#
+# Usage:
+#   ./verify                                # local
+#   ./verify --host aeolus.lan              # over ssh
+#   ./verify --host rpid11.lan --user gonzalo
+#   ./verify --host <h> --system-wine       # lutris_system_wine: true was applied
+#
+# homelab/CLAUDE.md "Provisioning verification" — every amun-* plugin ships
+# ./molecule, ./test and ./verify.
+set -u
+
+HOST=""
+TARGET_USER="gonzalo"
+SYSTEM_WINE=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --host) HOST="$2"; shift 2 ;;
+        --user) TARGET_USER="$2"; shift 2 ;;
+        --system-wine) SYSTEM_WINE=1; shift ;;
+        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+        *) echo "unknown arg: $1" >&2; exit 2 ;;
+    esac
+done
+
+if [[ -n "$HOST" ]]; then
+    RUNNER() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "${TARGET_USER}@${HOST}" "$@"; }
+else
+    RUNNER() { bash -c "$*"; }
+fi
+
+PASS=0; FAIL=0; SKIP=0
+check() {
+    local label="$1"; shift
+    if RUNNER "$*" >/dev/null 2>&1; then
+        printf '  \033[32mPASS\033[0m  %s\n' "$label"; PASS=$((PASS + 1))
+    else
+        printf '  \033[31mFAIL\033[0m  %s\n' "$label"; FAIL=$((FAIL + 1))
+    fi
+}
+check_local() {   # condition evaluated here, on data already fetched
+    local label="$1"; shift
+    if eval "$*" >/dev/null 2>&1; then
+        printf '  \033[32mPASS\033[0m  %s\n' "$label"; PASS=$((PASS + 1))
+    else
+        printf '  \033[31mFAIL\033[0m  %s\n' "$label"; FAIL=$((FAIL + 1))
+    fi
+}
+skip() { printf '  \033[33mSKIP\033[0m  %s\n' "$1"; SKIP=$((SKIP + 1)); }
+# \n matters: a Multi-Arch: same package installed for amd64 AND i386 prints two
+# records, and without the newline they fuse into "installedinstalled".
+installed='dpkg-query -W -f="\${db:Status-Status}\n" %s 2>/dev/null | grep -qx installed'
+pkg_check() { check "$1 present" "$(printf "$installed" "$1")"; }
+pkg_absent() { check "$1 ABSENT" "! $(printf "$installed" "$1")"; }
+
+echo "== amun-lutris verify =="
+echo "Target: ${HOST:-localhost}  User: $TARGET_USER"
+echo
+
+ARCH=$(RUNNER "uname -m" 2>/dev/null || echo unknown)
+HAVE_NV=0; RUNNER "command -v nvidia-smi" >/dev/null 2>&1 && HAVE_NV=1
+NGPU=0; [[ $HAVE_NV -eq 1 ]] && NGPU=$(RUNNER "nvidia-smi -L 2>/dev/null | wc -l" | tr -d ' ')
+HOME_DIR=$(RUNNER "getent passwd $TARGET_USER | cut -d: -f6" 2>/dev/null)
+echo "Arch: $ARCH   nvidia-smi: $HAVE_NV   GPUs: $NGPU   Home: $HOME_DIR"
+echo
+
+if [[ "$ARCH" != "x86_64" ]]; then
+    echo "Non-x86_64 host — the role must have refused:"
+    pkg_absent lutris
+    check "i386 NOT enabled" "! dpkg --print-foreign-architectures | grep -qx i386"
+    echo
+    echo "== Summary =="
+    echo "  Pass: $PASS"; echo "  Fail: $FAIL"; echo "  Skip: $SKIP"
+    [[ $FAIL -eq 0 ]] || exit 1
+    exit 0
+fi
+
+echo "Multiarch:"
+check "i386 enabled" "dpkg --print-foreign-architectures | grep -qx i386"
+
+echo
+echo "Packages:"
+for p in lutris gamemode mangohud gamescope vulkan-tools mesa-vulkan-drivers; do pkg_check "$p"; done
+for p in libvulkan1:i386 mesa-vulkan-drivers:i386 libgl1:i386 libgl1-mesa-dri:i386 libgamemode0:i386; do pkg_check "$p"; done
+# /usr/bin/python3 on purpose: a user PATH may put an asdf/pyenv python first.
+check "lutris python package imports" "/usr/bin/python3 -c 'import lutris; print(lutris.__version__)' | grep -q '^0\.'"
+
+echo
+echo "NVIDIA 32-bit user-space:"
+if [[ $HAVE_NV -eq 1 ]]; then
+    NV_LINES=$(RUNNER "dpkg-query -W -f='\${binary:Package} \${Version} \${db:Status-Status}\n' 'libnvidia-gl-*' 2>/dev/null" || true)
+    PAIRS=0
+    while read -r pkg ver status; do
+        [[ "$pkg" == libnvidia-gl-*:amd64 && "$status" == installed ]] || continue
+        series="${pkg#libnvidia-gl-}"; series="${series%:amd64}"
+        i386ver=$(printf '%s\n' "$NV_LINES" | awk -v p="libnvidia-gl-${series}:i386" '$1==p && $3=="installed"{print $2}')
+        check_local "libnvidia-gl-${series}:i386 installed at the amd64 version ($ver)" "[[ '$i386ver' == '$ver' ]]"
+        PAIRS=$((PAIRS + 1))
+    done <<< "$NV_LINES"
+    [[ $PAIRS -gt 0 ]] || skip "no libnvidia-gl-NNN:amd64 installed (driver not from the archive?)"
+    check "32-bit libGLX_nvidia.so.0 present"  "test -e /usr/lib/i386-linux-gnu/libGLX_nvidia.so.0"
+    check "vulkaninfo lists an NVIDIA device"  "vulkaninfo --summary 2>/dev/null | grep -q NVIDIA"
+else
+    skip "NVIDIA pair / vulkaninfo — no nvidia-smi on the host (Mesa path)"
+fi
+
+echo
+echo "Lutris defaults ($HOME_DIR/.config/lutris/system.yml):"
+CFG="$HOME_DIR/.config/lutris/system.yml"
+check "Games dir exists"               "test -d $HOME_DIR/Games"
+check "system.yml game_path = ~/Games" "grep -q '^  game_path: $HOME_DIR/Games\$' $CFG"
+check "system.yml gamemode: true"      "grep -q '^  gamemode: true\$' $CFG"
+if [[ $NGPU -gt 1 ]]; then
+    ACTIVE=$(RUNNER "nvidia-smi --query-gpu=name,display_active --format=csv,noheader | grep ', Enabled\$' | head -1 | cut -d, -f1")
+    check "DXVK_FILTER_DEVICE_NAME = display GPU ($ACTIVE)"  "grep -q 'DXVK_FILTER_DEVICE_NAME: .*$ACTIVE' $CFG"
+    check "VKD3D_FILTER_DEVICE_NAME = display GPU ($ACTIVE)" "grep -q 'VKD3D_FILTER_DEVICE_NAME: .*$ACTIVE' $CFG"
+else
+    skip "GPU filter — fewer than two GPUs (filter is still written when nvidia-smi reports a display GPU)"
+fi
+
+echo
+echo "Kept out:"
+pkg_absent snapd
+check "firefox is not the snap shim"   "! apt-cache policy firefox 2>/dev/null | grep -q 'Installed: 1:1snap'"
+if [[ $SYSTEM_WINE -eq 1 ]]; then
+    for p in wine wine32:i386 wine64 winetricks; do pkg_check "$p"; done
+else
+    for p in wine wine32:i386 wine64 winetricks; do pkg_absent "$p"; done
+fi
+
+echo
+echo "== Summary =="
+echo "  Pass: $PASS"
+echo "  Fail: $FAIL"
+echo "  Skip: $SKIP"
+[[ $FAIL -eq 0 ]] || exit 1
+exit 0
