@@ -32,7 +32,7 @@ lutris_packages:
   - python3-evdev
   - python3-pefile
   - python3-protobuf
-lutris_gamescope: true                 # per-game toggle in Lutris, off by default
+lutris_gamescope: auto                 # true | auto (when the release packages it; 24.04 does not) | false
 lutris_system_wine: false              # opt-in fallback runner + winetricks
 lutris_system_wine_packages:
   - wine

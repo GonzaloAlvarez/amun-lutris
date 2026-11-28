@@ -20,9 +20,14 @@ fi
 
 log "host checks (amun lutris outcome)"
 dpkg --print-foreign-architectures | grep -qx i386 || fail "i386 not enabled"
-for p in lutris gamemode mangohud gamescope vulkan-tools mesa-vulkan-drivers; do
+for p in lutris gamemode mangohud vulkan-tools mesa-vulkan-drivers; do
   installed "$p" || fail "$p not installed"
 done
+if apt-cache policy gamescope 2>/dev/null | grep -q 'Candidate: [^(]'; then
+  installed gamescope || fail "gamescope not installed although the release packages it"
+else
+  log "gamescope is not packaged on this release (24.04) - skipped"
+fi
 for p in libvulkan1:i386 mesa-vulkan-drivers:i386 libgl1:i386 libgamemode0:i386; do
   installed "$p" || fail "$p not installed"
 done

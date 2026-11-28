@@ -43,7 +43,7 @@ Idempotent on re-run. No reboot. Afterwards launch Lutris once from the desktop:
 | `lutris_require_x86_64` | `true` | Refuse non-x86 hosts before any change. Molecule sets `false` (arm64 container) — the x86-only branches skip there regardless. |
 | `lutris_games_dir` | `~/Games` | `system.yml game_path`. |
 | `lutris_packages` | see defaults | The stack; recommends off. |
-| `lutris_gamescope` | `true` | Also install gamescope (per-game toggle in Lutris, off by default). |
+| `lutris_gamescope` | `auto` | gamescope when the release packages it (Debian 12, Ubuntu 25.04+; **not** 24.04); `true` to require, `false` to skip. Per-game toggle in Lutris, off by default. |
 | `lutris_system_wine` / `lutris_system_wine_packages` | `false` / `wine wine32:i386 wine64 winetricks` | Opt-in distro Wine as a fallback runner. `winetricks` Depends on `wine`, which is why it lives here and not in the default set (Lutris ships its own winetricks). |
 | `lutris_i386_packages` | see defaults | 32-bit Vulkan/GL/gamemode user-space. |
 | `lutris_i386_gnutls` | `auto` | `libgnutls30t64:i386` if apt knows it, else `libgnutls30:i386`; a string forces one; `false` skips. |

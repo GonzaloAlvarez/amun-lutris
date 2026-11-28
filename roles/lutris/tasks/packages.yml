@@ -1,9 +1,25 @@
 ---
+# gamescope comes and goes between releases (Debian 12 and Ubuntu 25.04+ have
+# it, Ubuntu 24.04 does not); auto takes it when apt has a candidate.
+- name: Read apt's view of gamescope
+  ansible.builtin.command: apt-cache policy gamescope
+  register: lutris_gamescope_policy
+  changed_when: false
+  failed_when: false
+
+- name: Decide on gamescope
+  ansible.builtin.set_fact:
+    lutris_gamescope_wanted: >-
+      {{ (lutris_gamescope | bool)
+         if (lutris_gamescope | string | lower) != 'auto'
+         else ('Candidate: ' in lutris_gamescope_policy.stdout
+               and 'Candidate: (none)' not in lutris_gamescope_policy.stdout) }}
+
 - name: Assemble the package list
   ansible.builtin.set_fact:
     lutris_all_packages: >-
       {{ lutris_packages
-         + (['gamescope'] if lutris_gamescope | bool else [])
+         + (['gamescope'] if lutris_gamescope_wanted | bool else [])
          + (lutris_system_wine_packages if lutris_system_wine | bool else []) }}
 
 # Debian keeps lutris in contrib, Ubuntu in multiverse; say so instead of
